@@ -1,1 +1,1 @@
-ForecarstIQ
+ForecastIQ

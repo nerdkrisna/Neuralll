@@ -30,15 +30,3 @@ def load_all(base_path):
     calendar_df = load_calendar(base_path)
     prices_df = load_prices(base_path)
     return sales_df, calendar_df, prices_df
-
-# Simple test (run only when file executed directly)
-if __name__ == "__main__":
-    # Example path for local testing; replace with actual path if needed
-    test_path = '/kaggle/input/competitions/m5-forecasting-accuracy'
-    try:
-        s, c, p = load_all(test_path)
-        print(f"Sales shape: {s.shape}")
-        print(f"Calendar shape: {c.shape}")
-        print(f"Prices shape: {p.shape}")
-    except FileNotFoundError:
-        print("Test path not found - this is normal outside Kaggle environment.")

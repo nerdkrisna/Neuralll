@@ -1,230 +1,218 @@
 """
-dashboard/components/shap_chart.py
-ForecastIQ — SHAP feature importance horizontal bar chart.
-
-Renders top-8 features by mean absolute SHAP value.
-Bars colour-coded by signal type.
-Signal toggles filter which features are shown (forecast line unchanged).
-
-Usage:
-    from dashboard.components.shap_chart import render_shap_chart, make_dummy_shap_cache
-    fig = render_shap_chart(make_dummy_shap_cache(), active_signals=["weather","holiday"])
-    st.plotly_chart(fig, use_container_width=True)
+ForecastIQ — SHAP Feature Importance Chart
+Horizontal bar chart of top-N features by mean |SHAP| value.
+Respects active signal toggles (features disappear when signal turned off).
 """
-
 import pickle
+from pathlib import Path
+
 import numpy as np
+import pandas as pd
 import plotly.graph_objects as go
 
+FONT_FAMILY = "'DM Sans', 'Inter', sans-serif"
 
-# ── Signal → feature mapping (for toggle filtering) ──────────────────────────
-
-SIGNAL_FEATURES = {
-    "weather":       ["avg_temp_f", "precipitation_inches", "severe_weather_flag"],
-    "holiday":       ["is_holiday", "is_national_event", "is_religious_event", "is_sporting_event"],
-    "day_of_week":   ["day_of_week", "week_of_year"],
-    "trends":        ["trend_index"],
-    "macro":         ["cpi", "unemployment_rate", "fuel_price_usd"],
+# ── Signal → feature mapping ──────────────────────────────────────────────────
+SIGNAL_FEATURES: dict[str, list[str]] = {
+    "weather": ["avg_temp_f", "precipitation_inches", "severe_weather_flag"],
+    "holiday": [
+        "is_holiday", "is_sporting_event", "is_national_event",
+        "is_religious_event", "snap_flag",
+    ],
+    "day_of_week": ["day_of_week"],
+    "trends": ["trend_index"],
+    "macro": ["cpi", "unemployment_rate", "fuel_price_usd"],
     "novelfeatures": ["commodity_index", "consumer_confidence", "news_sentiment_index"],
-    "outlier_suppression": ["outlier_flag"],
-    "recency_bias":  [],   # not a feature — training weight only
-    "covid_exclusion": ["covid_flag"],
 }
 
-# ── Feature → colour (by signal type) ────────────────────────────────────────
-
-FEATURE_COLORS = {
-    # Lag features → blue
-    "sales_lag_1w":   "#3B82F6", "sales_lag_2w":  "#3B82F6", "sales_lag_4w":   "#3B82F6",
-    "sales_lag_8w":   "#3B82F6", "sales_lag_13w": "#3B82F6", "sales_lag_26w":  "#3B82F6",
-    "sales_lag_52w":  "#3B82F6",
-    # Rolling → indigo
-    "sales_roll_mean_4w":  "#6366F1", "sales_roll_mean_8w":  "#6366F1",
-    "sales_roll_mean_13w": "#6366F1", "sales_roll_mean_26w": "#6366F1",
-    "sales_roll_std_4w":   "#6366F1", "sales_roll_std_8w":   "#6366F1",
-    "sales_roll_std_13w":  "#6366F1", "sales_roll_std_26w":  "#6366F1",
-    # Price → yellow
-    "sell_price": "#EAB308", "price_relative": "#EAB308", "price_change_pct": "#EAB308",
-    # Weather → teal
-    "avg_temp_f": "#14B8A6", "precipitation_inches": "#14B8A6", "severe_weather_flag": "#14B8A6",
-    # Macro → orange
-    "cpi": "#F97316", "unemployment_rate": "#F97316", "fuel_price_usd": "#F97316",
-    # Trends → green
-    "trend_index": "#22C55E",
-    # Events → purple
-    "is_holiday": "#A855F7", "is_national_event": "#A855F7",
-    "is_religious_event": "#A855F7", "is_sporting_event": "#A855F7",
-    "snap_flag": "#A855F7", "is_promo": "#A855F7",
-    # Novel → red
-    "commodity_index": "#EF4444", "consumer_confidence": "#EF4444",
-    "news_sentiment_index": "#EF4444",
-    # Time → slate
-    "week_of_year": "#64748B", "month": "#64748B", "quarter": "#64748B",
-    "year": "#64748B", "is_month_start": "#64748B", "is_month_end": "#64748B",
-    "day_of_week": "#64748B",
-    # Flags → grey
-    "outlier_flag": "#9CA3AF", "covid_flag": "#9CA3AF",
+# ── Feature-type colour mapping ───────────────────────────────────────────────
+FEATURE_COLORS: dict[str, str] = {
+    "lag":     "#3B82F6",   # blue
+    "rolling": "#6366F1",   # indigo
+    "price":   "#F59E0B",   # amber
+    "weather": "#06B6D4",   # cyan
+    "macro":   "#F97316",   # orange
+    "trends":  "#22C55E",   # green
+    "event":   "#A855F7",   # purple
+    "novel":   "#EF4444",   # red
+    "time":    "#64748B",   # slate
+    "flag":    "#EC4899",   # pink
 }
 
-DEFAULT_COLOR = "#94A3B8"
-
-# ── Dummy SHAP cache ──────────────────────────────────────────────────────────
-
-def make_dummy_shap_cache() -> dict:
-    """
-    Returns a dummy shap_cache dict {feature_name: mean_abs_shap_value}.
-    Mirrors what shap.TreeExplainer produces on the LightGBM P50 model.
-    Replace with real pickle load at Layer 5+.
-    """
-    return {
-        "sales_lag_1w":          0.812,
-        "sales_lag_4w":          0.634,
-        "sales_roll_mean_4w":    0.571,
-        "sell_price":            0.438,
-        "sales_lag_13w":         0.401,
-        "is_holiday":            0.287,
-        "avg_temp_f":            0.241,
-        "trend_index":           0.198,
-        "sales_roll_mean_13w":   0.187,
-        "week_of_year":          0.165,
-        "cpi":                   0.143,
-        "snap_flag":             0.131,
-        "unemployment_rate":     0.118,
-        "price_relative":        0.109,
-        "news_sentiment_index":  0.097,
-        "consumer_confidence":   0.088,
-        "sales_lag_52w":         0.076,
-        "precipitation_inches":  0.064,
-        "commodity_index":       0.052,
-        "outlier_flag":          0.041,
-        "covid_flag":            0.019,
-    }
+FEATURE_TYPE_MAP: dict[str, str] = {
+    "sales_lag_1w": "lag",   "sales_lag_2w": "lag",   "sales_lag_4w": "lag",
+    "sales_lag_8w": "lag",   "sales_lag_13w": "lag",  "sales_lag_26w": "lag",
+    "sales_lag_52w": "lag",
+    "sales_roll_mean_4w": "rolling", "sales_roll_mean_8w": "rolling",
+    "sales_roll_mean_13w": "rolling","sales_roll_mean_26w": "rolling",
+    "sales_roll_std_4w": "rolling",  "sales_roll_std_8w": "rolling",
+    "sales_roll_std_13w": "rolling", "sales_roll_std_26w": "rolling",
+    "sell_price": "price",  "price_relative": "price", "price_change_pct": "price",
+    "avg_temp_f": "weather", "precipitation_inches": "weather",
+    "severe_weather_flag": "weather",
+    "cpi": "macro", "unemployment_rate": "macro", "fuel_price_usd": "macro",
+    "trend_index": "trends",
+    "is_holiday": "event", "is_sporting_event": "event",
+    "is_national_event": "event", "is_religious_event": "event", "snap_flag": "event",
+    "commodity_index": "novel", "consumer_confidence": "novel",
+    "news_sentiment_index": "novel",
+    "week_of_year": "time", "month": "time", "quarter": "time",
+    "year": "time", "is_month_start": "time", "is_month_end": "time",
+    "day_of_week": "time",
+    "is_promo": "flag", "outlier_flag": "flag", "covid_flag": "flag",
+}
 
 
-def load_shap_cache(pkl_path: str = "data/processed/shap_cache.pkl") -> dict:
-    """
-    Load shap_cache from disk. Falls back to dummy data if file missing.
-    Store result in st.session_state["shap_cache"] to avoid re-loading.
-    """
+def _get_dummy_shap() -> dict[str, float]:
+    """Return realistic-looking dummy SHAP values if cache unavailable."""
+    np.random.seed(7)
+    features = [
+        "sales_lag_1w", "sales_roll_mean_4w", "sell_price", "trend_index",
+        "sales_lag_4w", "avg_temp_f", "cpi", "is_holiday",
+        "sales_roll_mean_13w", "price_relative", "unemployment_rate",
+        "consumer_confidence", "sales_lag_2w", "precipitation_inches",
+        "is_promo", "news_sentiment_index",
+    ]
+    values = np.abs(np.random.exponential(scale=0.6, size=len(features)))
+    values = sorted(values, reverse=True)
+    return dict(zip(features, values))
+
+
+def load_shap_cache(cache_path: str = "data/processed/shap_cache.pkl") -> dict:
+    """Load SHAP cache from disk; fall back to dummy data if missing."""
     try:
-        with open(pkl_path, "rb") as f:
+        with open(cache_path, "rb") as f:
             cache = pickle.load(f)
-        print(f"[shap] Loaded real SHAP cache from {pkl_path} ({len(cache)} features)")
-        return cache
-    except FileNotFoundError:
-        print(f"[shap] {pkl_path} not found — using dummy SHAP values")
-        return make_dummy_shap_cache()
+        if isinstance(cache, dict) and len(cache) > 0:
+            return cache
+        return _get_dummy_shap()
+    except (FileNotFoundError, Exception):
+        return _get_dummy_shap()
 
 
-# ── Main chart function ───────────────────────────────────────────────────────
+def _features_blocked_by_signals(active_signals: list[str]) -> set[str]:
+    """Return set of feature names that are hidden because their signal is toggled off."""
+    all_signal_keys = set(SIGNAL_FEATURES.keys())
+    inactive_signals = all_signal_keys - set(active_signals)
+    blocked: set[str] = set()
+    for sig in inactive_signals:
+        blocked.update(SIGNAL_FEATURES.get(sig, []))
+    return blocked
+
 
 def render_shap_chart(
-    shap_cache: dict,
-    active_signals: list,
+    shap_cache: dict | None,
+    active_signals: list[str],
     top_n: int = 8,
+    chart_title: str | None = None,
 ) -> go.Figure:
     """
-    Render horizontal bar chart of top-N features by mean absolute SHAP value.
+    Render a horizontal bar chart of top-N SHAP features.
 
-    Args:
-        shap_cache:     Dict {feature_name: mean_abs_shap_value}
-        active_signals: List of active signal names from session state.
-                        Features belonging to inactive signals are hidden.
-        top_n:          Number of top features to display (default 8).
-
-    Returns:
-        go.Figure — caller renders with st.plotly_chart(fig, use_container_width=True)
-
-    Note:
-        Signal toggles show/hide feature contributions.
-        The forecast P50 line does NOT change — SHAP is attribution only.
+    Parameters
+    ----------
+    shap_cache      : {feature_name: mean_abs_shap_value}
+    active_signals  : list of active signal keys from session state
+    top_n           : number of features to display
+    chart_title     : optional override; auto-generated if None
     """
-    # ── Build set of allowed features based on active signals ─────────────
-    # Features with no signal mapping are always shown (lag, rolling, time)
-    signal_controlled = set()
-    for features in SIGNAL_FEATURES.values():
-        signal_controlled.update(features)
+    if not shap_cache:
+        shap_cache = _get_dummy_shap()
 
-    active_features = set()
-    for signal in active_signals:
-        active_features.update(SIGNAL_FEATURES.get(signal, []))
-
-    def is_visible(feature: str) -> bool:
-        if feature not in signal_controlled:
-            return True   # lag/rolling/time — always shown
-        return feature in active_features
-
-    # ── Filter and sort ───────────────────────────────────────────────────
-    filtered = {k: v for k, v in shap_cache.items() if is_visible(k)}
+    # Filter out features whose signal toggle is OFF
+    blocked = _features_blocked_by_signals(active_signals)
+    filtered = {k: v for k, v in shap_cache.items() if k not in blocked}
 
     if not filtered:
-        # All signals toggled off — show empty chart with message
+        # Edge case: all signals turned off
         fig = go.Figure()
-        fig.update_layout(
-            title="Feature Importance (SHAP) — No signals active",
-            height=300,
-            plot_bgcolor="white",
-            paper_bgcolor="white",
-        )
         fig.add_annotation(
-            text="Enable at least one signal toggle to see feature contributions.",
+            text="All signals hidden — toggle signals on to see feature attribution.",
             xref="paper", yref="paper", x=0.5, y=0.5,
             showarrow=False, font=dict(size=13, color="#6B7280"),
         )
+        fig.update_layout(
+            paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+            height=280, margin=dict(l=10, r=10, t=40, b=10),
+        )
         return fig
 
-    sorted_features = sorted(filtered.items(), key=lambda x: x[1], reverse=True)[:top_n]
-    features = [f for f, _ in sorted_features]
-    values   = [v for _, v in sorted_features]
-    colors   = [FEATURE_COLORS.get(f, DEFAULT_COLOR) for f in features]
+    # Sort and take top N
+    sorted_items = sorted(filtered.items(), key=lambda x: x[1], reverse=True)[:top_n]
+    feat_names, feat_vals = zip(*sorted_items)
 
-    # Plotly horizontal bar: reverse so highest is at top
-    features_display = features[::-1]
-    values_display   = values[::-1]
-    colors_display   = colors[::-1]
+    # Map colours
+    bar_colors = [
+        FEATURE_COLORS.get(FEATURE_TYPE_MAP.get(f, "time"), "#64748B")
+        for f in feat_names
+    ]
 
-    # Clean feature names for display
-    labels = [f.replace("_", " ").replace("sales ", "").title() for f in features_display]
+    # Readable feature labels
+    label_map = {
+        "sales_lag_1w": "Lag 1w", "sales_lag_2w": "Lag 2w",
+        "sales_lag_4w": "Lag 4w", "sales_lag_8w": "Lag 8w",
+        "sales_lag_13w": "Lag 13w", "sales_lag_26w": "Lag 26w",
+        "sales_roll_mean_4w": "Rolling Mean 4w",
+        "sales_roll_mean_13w": "Rolling Mean 13w",
+        "sales_roll_std_4w": "Rolling Std 4w",
+        "sell_price": "Sell Price", "price_relative": "Price Relative",
+        "price_change_pct": "Price Change %",
+        "avg_temp_f": "Avg Temperature (°F)",
+        "precipitation_inches": "Precipitation",
+        "trend_index": "Google Trend Index",
+        "cpi": "CPI", "unemployment_rate": "Unemployment",
+        "is_holiday": "Holiday Flag", "snap_flag": "SNAP Flag",
+        "consumer_confidence": "Consumer Confidence",
+        "news_sentiment_index": "News Sentiment",
+        "commodity_index": "Commodity Index",
+        "is_promo": "Promo Flag",
+    }
+    display_labels = [label_map.get(f, f.replace("_", " ").title()) for f in feat_names]
 
-    # ── Build figure ──────────────────────────────────────────────────────
-    fig = go.Figure()
+    n_active = len(active_signals)
+    title_str = chart_title or (
+        f"Feature Attribution (SHAP) · {n_active} signal{'s' if n_active != 1 else ''} active"
+    )
 
-    fig.add_trace(go.Bar(
-        x=values_display,
-        y=labels,
+    fig = go.Figure(go.Bar(
+        x=list(feat_vals),
+        y=list(display_labels),
         orientation="h",
-        marker=dict(color=colors_display, line=dict(width=0)),
-        text=[f"{v:.3f}" for v in values_display],
-        textposition="outside",
-        hovertemplate="<b>%{y}</b><br>Mean |SHAP|: %{x:.4f}<extra></extra>",
+        marker=dict(color=bar_colors, line=dict(width=0)),
+        hovertemplate="%{y}: <b>%{x:.4f}</b><extra></extra>",
     ))
-
-    active_labels = ", ".join(active_signals) if active_signals else "none"
 
     fig.update_layout(
         title=dict(
-            text=f"Feature Importance (SHAP) — Top {len(features)} · Active: {active_labels}",
-            font=dict(size=14, color="#111827"),
+            text=title_str,
+            font=dict(size=13, family=FONT_FAMILY, color="#111827"),
+            x=0, xanchor="left",
         ),
+        font=dict(family=FONT_FAMILY, size=11, color="#374151"),
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        margin=dict(l=16, r=24, t=48, b=40),
         xaxis=dict(
             title="Mean |SHAP Value|",
-            showgrid=True, gridcolor="#F3F4F6",
+            showgrid=True,
+            gridcolor="#F3F4F6",
+            zeroline=False,
+            tickfont=dict(size=10),
         ),
-        yaxis=dict(showgrid=False, tickfont=dict(size=12)),
-        plot_bgcolor="white",
-        paper_bgcolor="white",
-        height=60 + len(features_display) * 36,
-        margin=dict(l=10, r=80, t=60, b=30),
-        showlegend=False,
-    )
-
-    fig.add_annotation(
-        text="Signal toggles show/hide feature contributions. Forecast line does not change.",
-        xref="paper", yref="paper",
-        x=0, y=-0.08,
-        showarrow=False,
-        font=dict(size=10, color="#9CA3AF"),
-        xanchor="left",
+        yaxis=dict(
+            autorange="reversed",
+            showgrid=False,
+            tickfont=dict(size=11),
+        ),
+        height=320,
+        annotations=[dict(
+            text="Signal toggles show/hide feature contributions. Forecast line does not change.",
+            xref="paper", yref="paper",
+            x=0, y=-0.18,
+            showarrow=False,
+            font=dict(size=9, color="#9CA3AF"),
+            xanchor="left",
+        )],
     )
 
     return fig

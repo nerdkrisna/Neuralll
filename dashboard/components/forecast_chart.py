@@ -1,21 +1,5 @@
 """
-dashboard/components/forecast_chart.py
 ForecastIQ — Main Plotly forecast chart used across all modes.
-
-Renders:
-  - P10/P90 shaded confidence band (light blue, 40% opacity)
-  - P50 forecast line (solid blue)
-  - Historical actuals line (grey)
-  - Safety stock line (dashed orange)
-  - Optional promo period shading (light green)
-  - Hover tooltip with all values
-
-All dummy data built-in for Layer 1. Caller passes real DataFrames at Layer 7.
-Usage:
-    from dashboard.components.forecast_chart import render_forecast_chart, make_dummy_data
-    forecast_df, actuals_df, safety_df = make_dummy_data()
-    fig = render_forecast_chart(forecast_df, actuals_df, safety_df, active_signals=[])
-    st.plotly_chart(fig, use_container_width=True)
 """
 
 import numpy as np
@@ -24,29 +8,15 @@ import plotly.graph_objects as go
 from datetime import date, timedelta
 
 
-# ── Dummy data factory ────────────────────────────────────────────────────────
-
 def make_dummy_data(
     store_id: str = "CA_1",
     category: str = "FOODS",
     horizon_weeks: int = 12,
     history_weeks: int = 12,
-) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """
-    Generate dummy forecast, actuals, and safety stock DataFrames.
-    Used for Layer 1 rendering and unit tests.
-
-    Returns:
-        (forecast_df, actuals_df, safety_stock_df)
-
-    forecast_df columns:  forecast_date, p10, p50, p90
-    actuals_df columns:   date, sales
-    safety_stock_df cols: forecast_date, safety_stock
-    """
+) -> tuple:
     np.random.seed(42)
     forecast_start = date(2016, 3, 28)
 
-    # Forecast
     forecast_dates = [forecast_start + timedelta(weeks=i) for i in range(horizon_weeks)]
     p50 = 4200 + np.cumsum(np.random.randn(horizon_weeks) * 80)
     spread = np.abs(np.random.randn(horizon_weeks) * 280 + 380)
@@ -57,31 +27,28 @@ def make_dummy_data(
         "p90": p50 + spread,
     })
 
-    # Historical actuals
     actuals_dates = [forecast_start - timedelta(weeks=history_weeks - i) for i in range(history_weeks)]
     actuals_df = pd.DataFrame({
-        "date":  actuals_dates,
+        "date": actuals_dates,
         "sales": 3900 + np.cumsum(np.random.randn(history_weeks) * 60),
     })
 
-    # Safety stock
     safety_stock_df = pd.DataFrame({
         "forecast_date": forecast_dates,
-        "safety_stock":  forecast_df["p50"] * 0.12 + 180,
+        "safety_stock": forecast_df["p50"] * 0.12 + 180,
     })
 
     return forecast_df, actuals_df, safety_stock_df
 
 
-# ── Main chart function ───────────────────────────────────────────────────────
-
 def render_forecast_chart(
-    forecast_df: pd.DataFrame,
-    actuals_df: pd.DataFrame,
-    safety_stock_df: pd.DataFrame,
+    forecast_df,
+    actuals_df,
+    safety_stock_df,
     active_signals: list,
-    promo_periods: list[dict] | None = None,
-    title: str | None = None,
+    promo_periods=None,
+    title: str = None,
+    chart_title: str = None,   # alias used by demo_mode.py
     store_id: str = "CA_1",
     category: str = "FOODS",
     model: str = "ensemble",
@@ -89,27 +56,19 @@ def render_forecast_chart(
 ) -> go.Figure:
     """
     Render the main ForecastIQ Plotly forecast chart.
-
-    Args:
-        forecast_df:      DataFrame with [forecast_date, p10, p50, p90]
-        actuals_df:       DataFrame with [date, sales]
-        safety_stock_df:  DataFrame with [forecast_date, safety_stock]
-        active_signals:   List of active signal names (from session state).
-                          Not used for rendering here — passed for consistency with SHAP chart.
-        promo_periods:    Optional list of dicts: [{"start": date, "end": date, "label": str}]
-                          Each dict shades that date range in light green.
-        title:            Chart title. Auto-generated from store/category/model if None.
-        store_id:         For dynamic title generation.
-        category:         For dynamic title generation.
-        model:            For dynamic title generation.
-        agg_level:        For dynamic title generation.
-
-    Returns:
-        go.Figure — caller renders with st.plotly_chart(fig, use_container_width=True)
+    Accepts both `title` and `chart_title` — chart_title takes precedence.
+    Falls back to dummy data if forecast_df is None or empty.
     """
+    # Resolve title — chart_title wins if provided
+    resolved_title = chart_title or title
+
+    # Fall back to dummy data if nothing passed
+    if forecast_df is None or (hasattr(forecast_df, "empty") and forecast_df.empty):
+        forecast_df, actuals_df, safety_stock_df = make_dummy_data(store_id, category)
+
     fig = go.Figure()
 
-    # ── Promo shading (light green) — render first so it sits behind lines ──
+    # Promo shading
     if promo_periods:
         for promo in promo_periods:
             fig.add_vrect(
@@ -123,7 +82,7 @@ def render_forecast_chart(
                 annotation=dict(font_size=11, font_color="#15803D"),
             )
 
-    # ── Historical actuals (grey solid) ──────────────────────────────────
+    # Historical actuals
     if actuals_df is not None and len(actuals_df) > 0:
         fig.add_trace(go.Scatter(
             x=actuals_df["date"],
@@ -134,7 +93,7 @@ def render_forecast_chart(
             hovertemplate="<b>%{x}</b><br>Actuals: %{y:,.0f}<extra></extra>",
         ))
 
-    # ── P10–P90 confidence band (light blue fill, 40% opacity) ───────────
+    # P10–P90 band
     fig.add_trace(go.Scatter(
         x=list(forecast_df["forecast_date"]) + list(forecast_df["forecast_date"])[::-1],
         y=list(forecast_df["p90"]) + list(forecast_df["p10"])[::-1],
@@ -146,7 +105,7 @@ def render_forecast_chart(
         hoverinfo="skip",
     ))
 
-    # ── P10 boundary line (thin, faint blue) ─────────────────────────────
+    # P10 line
     fig.add_trace(go.Scatter(
         x=forecast_df["forecast_date"],
         y=forecast_df["p10"],
@@ -157,7 +116,7 @@ def render_forecast_chart(
         hoverinfo="skip",
     ))
 
-    # ── P90 boundary line (thin, faint blue) ─────────────────────────────
+    # P90 line
     fig.add_trace(go.Scatter(
         x=forecast_df["forecast_date"],
         y=forecast_df["p90"],
@@ -168,7 +127,12 @@ def render_forecast_chart(
         hoverinfo="skip",
     ))
 
-    # ── P50 forecast line (solid blue) ───────────────────────────────────
+    # P50 line
+    safety_vals = (
+        safety_stock_df["safety_stock"].values
+        if safety_stock_df is not None and len(safety_stock_df) == len(forecast_df)
+        else np.zeros(len(forecast_df))
+    )
     fig.add_trace(go.Scatter(
         x=forecast_df["forecast_date"],
         y=forecast_df["p50"],
@@ -178,7 +142,7 @@ def render_forecast_chart(
         customdata=np.stack([
             forecast_df["p10"].values,
             forecast_df["p90"].values,
-            safety_stock_df["safety_stock"].values if safety_stock_df is not None else np.zeros(len(forecast_df)),
+            safety_vals,
         ], axis=-1),
         hovertemplate=(
             "<b>%{x}</b><br>"
@@ -190,7 +154,7 @@ def render_forecast_chart(
         ),
     ))
 
-    # ── Safety stock line (dashed orange) ────────────────────────────────
+    # Safety stock line
     if safety_stock_df is not None and len(safety_stock_df) > 0:
         fig.add_trace(go.Scatter(
             x=safety_stock_df["forecast_date"],
@@ -201,7 +165,7 @@ def render_forecast_chart(
             hovertemplate="<b>%{x}</b><br>Safety Stock: %{y:,.0f}<extra></extra>",
         ))
 
-    # ── Forecast start vertical marker ────────────────────────────────────
+    # Forecast start marker
     forecast_start_x = forecast_df["forecast_date"].iloc[0]
     fig.add_shape(
         type="line",
@@ -219,13 +183,11 @@ def render_forecast_chart(
         xanchor="left", yanchor="bottom",
     )
 
-    # ── Dynamic title ─────────────────────────────────────────────────────
-    if title is None:
-        title = f"{store_id} · {category} · {model.title()} Forecast"
+    if resolved_title is None:
+        resolved_title = f"{store_id} · {category} · {model.title()} Forecast"
 
-    # ── Layout ────────────────────────────────────────────────────────────
     fig.update_layout(
-        title=dict(text=title, font=dict(size=16, color="#111827")),
+        title=dict(text=resolved_title, font=dict(size=16, color="#111827")),
         xaxis_title="Week",
         yaxis_title="Weekly Sales Units",
         legend=dict(
@@ -239,14 +201,92 @@ def render_forecast_chart(
         hovermode="x unified",
         height=430,
         margin=dict(l=20, r=20, t=70, b=30),
-        xaxis=dict(
-            showgrid=True, gridcolor="#F3F4F6",
-            tickformat="%b %d",
+        xaxis=dict(showgrid=True, gridcolor="#F3F4F6", tickformat="%b %d"),
+        yaxis=dict(showgrid=True, gridcolor="#F3F4F6", rangemode="tozero"),
+    )
+
+    return fig
+
+
+def render_dual_line_chart(
+    baseline_df: pd.DataFrame,
+    scenario_df: pd.DataFrame,
+    label_baseline: str = "Baseline P50",
+    label_scenario: str = "Scenario P50",
+    chart_title: str = "Scenario Comparison",
+    date_col: str = "forecast_date",
+    baseline_color: str = "#2563EB",
+    scenario_color: str = "#EF4444",
+) -> go.Figure:
+    """
+    Render a dual-line comparison chart for scenario analysis.
+    Used by scenario_tab.py and benchmarking_mode.py.
+    """
+    fig = go.Figure()
+
+    # Baseline P10–P90 band
+    if all(c in baseline_df.columns for c in ["p10", "p90"]):
+        fig.add_trace(go.Scatter(
+            x=list(baseline_df[date_col]) + list(baseline_df[date_col])[::-1],
+            y=list(baseline_df["p90"]) + list(baseline_df["p10"])[::-1],
+            fill="toself",
+            fillcolor="rgba(37,99,235,0.08)",
+            line=dict(color="rgba(255,255,255,0)"),
+            name="Baseline P10–P90",
+            showlegend=True,
+            hoverinfo="skip",
+        ))
+
+    # Baseline P50
+    fig.add_trace(go.Scatter(
+        x=baseline_df[date_col],
+        y=baseline_df["p50"],
+        name=label_baseline,
+        line=dict(color=baseline_color, width=2.5),
+        mode="lines",
+        hovertemplate="<b>%{x}</b><br>" + label_baseline + ": %{y:,.0f}<extra></extra>",
+    ))
+
+    # Scenario P10–P90 band
+    if all(c in scenario_df.columns for c in ["p10", "p90"]):
+        fig.add_trace(go.Scatter(
+            x=list(scenario_df[date_col]) + list(scenario_df[date_col])[::-1],
+            y=list(scenario_df["p90"]) + list(scenario_df["p10"])[::-1],
+            fill="toself",
+            fillcolor="rgba(239,68,68,0.08)",
+            line=dict(color="rgba(255,255,255,0)"),
+            name="Scenario P10–P90",
+            showlegend=True,
+            hoverinfo="skip",
+        ))
+
+    # Scenario P50
+    fig.add_trace(go.Scatter(
+        x=scenario_df[date_col],
+        y=scenario_df["p50"],
+        name=label_scenario,
+        line=dict(color=scenario_color, width=2.5, dash="dash"),
+        mode="lines",
+        hovertemplate="<b>%{x}</b><br>" + label_scenario + ": %{y:,.0f}<extra></extra>",
+    ))
+
+    fig.update_layout(
+        title=dict(text=chart_title, font=dict(size=16, color="#111827")),
+        xaxis_title="Week",
+        yaxis_title="Weekly Sales Units",
+        legend=dict(
+            orientation="h",
+            yanchor="bottom", y=1.02,
+            xanchor="right", x=1,
+            font=dict(size=12),
         ),
-        yaxis=dict(
-            showgrid=True, gridcolor="#F3F4F6",
-            rangemode="tozero",
-        ),
+        plot_bgcolor="white",
+        paper_bgcolor="white",
+        hovermode="x unified",
+        height=430,
+        margin=dict(l=20, r=20, t=70, b=30),
+        xaxis=dict(showgrid=True, gridcolor="#F3F4F6", tickformat="%b %d"),
+        yaxis=dict(showgrid=True, gridcolor="#F3F4F6", rangemode="tozero"),
     )
 
     return fig

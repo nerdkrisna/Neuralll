@@ -1,138 +1,158 @@
 """
-dashboard/components/sidebar.py
-ForecastIQ — Sidebar controls. All dropdowns hardcoded to dummy values (Layer 1).
-Wire to DuckDB at Layer 7.
+ForecastIQ — Sidebar
+Controls shown depend on active mode.
+Demo:         mode switcher only
+Standard:     all controls
+Benchmarking: store/category only
 """
-
 import streamlit as st
 
 
-# Dummy data for Layer 1 — replace with DuckDB queries at Layer 7
-_STATES      = ["CA", "TX", "WI"]
-_STORES      = ["CA_1", "CA_2", "CA_3", "CA_4", "TX_1", "TX_2", "TX_3", "WI_1", "WI_2", "WI_3"]
-_CATEGORIES  = ["FOODS", "HOBBIES", "HOUSEHOLD"]
-_DEPARTMENTS = ["FOODS_1", "FOODS_2", "FOODS_3", "HOBBIES_1", "HOBBIES_2", "HOUSEHOLD_1", "HOUSEHOLD_2"]
-_SKUS        = ["FOODS_1_001_CA_1", "FOODS_1_002_CA_1", "FOODS_2_001_CA_1", "HOBBIES_1_001_CA_1"]
-_MODELS      = ["Ensemble", "Prophet", "LightGBM", "N-BEATS", "All Models"]
-_AGG_LEVELS  = ["National", "State", "Store", "Category", "Department", "SKU"]
-
-
-def render_sidebar() -> dict:
-    """
-    Render all sidebar controls. Returns dict of current selections.
-    All values currently hardcoded — wire to DuckDB at Layer 7.
-    """
+def render_sidebar() -> None:
     with st.sidebar:
-        st.image("https://img.icons8.com/color/48/combo-chart.png", width=40)
-        st.title("ForecastIQ")
-        st.caption("Predictive Demand Forecasting")
-        st.divider()
+        st.markdown("## ⚡ ForecastIQ")
+        st.markdown("---")
 
-        # ── Aggregation level ─────────────────────────────────────────────
-        st.subheader("📊 Aggregation")
-        agg_level = st.selectbox(
-            "Level",
-            options=_AGG_LEVELS,
-            index=_AGG_LEVELS.index(st.session_state.get("agg_level", "Store")),
-            key="agg_level_select",
+        # ── Mode selector (always visible) ────────────────────────────────────
+        mode = st.radio(
+            "Mode",
+            ["Demo", "Standard", "Benchmarking"],
+            index=["Demo", "Standard", "Benchmarking"].index(
+                st.session_state.get("active_mode", "Demo")
+            ),
+            key="mode_radio",
         )
-        st.session_state["agg_level"] = agg_level
+        if mode != st.session_state.get("active_mode"):
+            st.session_state["active_mode"] = mode
+            st.rerun()
 
-        # Conditional dropdowns based on aggregation level
-        agg_idx = _AGG_LEVELS.index(agg_level)
+        st.markdown("---")
+        active_mode = st.session_state.get("active_mode", "Demo")
 
-        selected_state = st.session_state.get("selected_state", "CA")
-        selected_store = st.session_state.get("selected_store", "CA_1")
-        selected_category = st.session_state.get("selected_category", "FOODS")
-        selected_dept = st.session_state.get("selected_dept", "FOODS_1")
-        selected_sku = st.session_state.get("selected_sku", "FOODS_1_001_CA_1")
+        if active_mode == "Demo":
+            st.caption("Demo mode uses preset defaults: CA_1 · FOODS · Ensemble.")
+            return
 
-        if agg_idx >= 1:   # State and below
-            selected_state = st.selectbox("State", _STATES,
-                index=_STATES.index(selected_state))
-        if agg_idx >= 2:   # Store and below
-            selected_store = st.selectbox("Store", _STORES,
-                index=_STORES.index(selected_store))
-        if agg_idx >= 3:   # Category and below
-            selected_category = st.selectbox("Category", _CATEGORIES,
-                index=_CATEGORIES.index(selected_category))
-        if agg_idx >= 4:   # Department and below
-            selected_dept = st.selectbox("Department", _DEPARTMENTS,
-                index=_DEPARTMENTS.index(selected_dept))
-        if agg_idx >= 5:   # SKU
-            selected_sku = st.selectbox("SKU", _SKUS,
-                index=_SKUS.index(selected_sku))
+        st.markdown("#### 📍 Location & Product")
 
-        # Update session state
-        st.session_state.update({
-            "selected_state":    selected_state,
-            "selected_store":    selected_store,
-            "selected_category": selected_category,
-            "selected_dept":     selected_dept,
-            "selected_sku":      selected_sku,
-        })
+        agg_levels = ["National", "State", "Store", "Category", "Department", "SKU"]
 
-        st.divider()
+        if active_mode == "Standard":
+            agg_level = st.selectbox(
+                "Aggregation Level",
+                agg_levels,
+                index=agg_levels.index(st.session_state.get("agg_level", "Store")),
+                key="agg_level_select",
+            )
+            st.session_state["agg_level"] = agg_level
+        else:
+            agg_level = "Store"
 
-        # ── Forecast horizon slider ───────────────────────────────────────
-        st.subheader("📅 Horizon")
-        horizon_weeks = st.slider(
-            "Forecast weeks",
-            min_value=1, max_value=12,
-            value=st.session_state.get("horizon_weeks", 12),
-            key="horizon_slider",
-        )
-        st.session_state["horizon_weeks"] = horizon_weeks
+        # State
+        if active_mode == "Standard" and agg_level in ("State", "Store", "Category", "Department", "SKU"):
+            st.session_state["selected_state"] = st.selectbox(
+                "State", ["CA", "TX", "WI"],
+                index=["CA", "TX", "WI"].index(st.session_state.get("selected_state", "CA")),
+                key="state_select",
+            )
 
-        st.divider()
+        # Store — only CA_1 and CA_2 in the database
+        if agg_level in ("Store", "Category", "Department", "SKU") or active_mode == "Benchmarking":
+            stores = ["CA_1", "CA_2"]
+            current_store = st.session_state.get("selected_store", "CA_1")
+            st.session_state["selected_store"] = st.selectbox(
+                "Store",
+                stores,
+                index=stores.index(current_store) if current_store in stores else 0,
+                key="store_select",
+            )
 
-        # ── Model selector ────────────────────────────────────────────────
-        st.subheader("🤖 Model")
-        selected_model = st.selectbox(
-            "Model",
-            options=_MODELS,
-            index=0,  # Ensemble default
-            key="model_select",
-        )
-        st.session_state["selected_model"] = selected_model.lower().replace("-", "").replace(" ", "_")
+        # Category
+        if agg_level in ("Category", "Department", "SKU") or active_mode == "Benchmarking":
+            cats = ["FOODS", "HOBBIES", "HOUSEHOLD"]
+            current_cat = st.session_state.get("selected_category", "FOODS")
+            st.session_state["selected_category"] = st.selectbox(
+                "Category",
+                cats,
+                index=cats.index(current_cat) if current_cat in cats else 0,
+                key="cat_select",
+            )
 
-        st.divider()
+        # Department
+        if active_mode == "Standard" and agg_level in ("Department", "SKU"):
+            depts = ["FOODS_1", "FOODS_2", "FOODS_3", "HOBBIES_1", "HOBBIES_2", "HOUSEHOLD_1", "HOUSEHOLD_2"]
+            current_dept = st.session_state.get("selected_department", "FOODS_1")
+            st.session_state["selected_department"] = st.selectbox(
+                "Department",
+                depts,
+                index=depts.index(current_dept) if current_dept in depts else 0,
+                key="dept_select",
+            )
 
-        # ── Signal toggles ────────────────────────────────────────────────
-        st.subheader("🔧 Signal Toggles")
+        # Item
+        if active_mode == "Standard" and agg_level == "SKU":
+            st.session_state["selected_item"] = st.text_input(
+                "Item ID",
+                value=st.session_state.get("selected_item") or "",
+                placeholder="e.g. FOODS_1_001_CA_1",
+                key="item_input",
+            )
 
-        active_signals = list(st.session_state.get("active_signals", []))
+        # ── Standard-only controls ────────────────────────────────────────────
+        if active_mode == "Standard":
+            st.markdown("---")
+            st.markdown("#### 🤖 Model Settings")
 
-        def _toggle(label: str, key: str, signal_name: str) -> None:
-            val = st.toggle(label, value=(signal_name in active_signals), key=key)
-            if val and signal_name not in active_signals:
-                active_signals.append(signal_name)
-            elif not val and signal_name in active_signals:
-                active_signals.remove(signal_name)
+            models = ["ensemble", "lgb", "nbeats", "prophet", "All Models"]
+            current_model = st.session_state.get("selected_model", "ensemble")
+            st.session_state["selected_model"] = st.selectbox(
+                "Model",
+                models,
+                index=models.index(current_model) if current_model in models else 0,
+                key="model_select",
+            )
 
-        _toggle("🌤️ Weather",           "tog_weather",    "weather")
-        _toggle("📅 Holiday Calendar",  "tog_holiday",    "holiday")
-        _toggle("📆 Day of Week",       "tog_dow",        "day_of_week")
-        _toggle("📈 Google Trends",     "tog_trends",     "trends")
-        _toggle("💰 Macroeconomic",     "tog_macro",      "macro")
-        _toggle("🧪 Novel Features",    "tog_novel",      "novelfeatures")
-        _toggle("🦠 COVID Exclusion",   "tog_covid",      "covid_exclusion")
-        _toggle("📉 Outlier Suppress",  "tog_outlier",    "outlier_suppression")
-        _toggle("⏱️ Recency Bias",      "tog_recency",    "recency_bias")
+            st.session_state["forecast_horizon"] = st.slider(
+                "Forecast Horizon (weeks)",
+                min_value=4, max_value=52,
+                value=st.session_state.get("forecast_horizon", 12),
+                step=4,
+                key="horizon_slider",
+            )
 
-        st.session_state["active_signals"] = active_signals
+            st.markdown("---")
+            st.markdown("#### 📡 Signal Toggles")
 
-        st.divider()
-        st.caption("ForecastIQ · Team Neural · DAIICT Hackathon")
+            signal_labels = {
+                "weather":       "🌦 Weather",
+                "holiday":       "🎉 Holidays",
+                "day_of_week":   "📅 Day of Week",
+                "trends":        "📈 Trends",
+                "macro":         "💹 Macro",
+                "novelfeatures": "🧪 Novel Features",
+            }
 
-    return {
-        "agg_level":        agg_level,
-        "selected_state":   selected_state,
-        "selected_store":   selected_store,
-        "selected_category":selected_category,
-        "selected_dept":    selected_dept,
-        "selected_sku":     selected_sku,
-        "horizon_weeks":    horizon_weeks,
-        "selected_model":   st.session_state["selected_model"],
-        "active_signals":   active_signals,
-    }
+            # Initialise active_signals only once — never overwrite mid-session
+            if "active_signals" not in st.session_state:
+                st.session_state["active_signals"] = list(signal_labels.keys())
+
+            new_signals = []
+            for key, label in signal_labels.items():
+                # Use session state as the source of truth for each checkbox
+                checked = st.checkbox(
+                    label,
+                    value=key in st.session_state["active_signals"],
+                    key=f"sig_{key}",
+                )
+                if checked:
+                    new_signals.append(key)
+            st.session_state["active_signals"] = new_signals
+
+            st.markdown("---")
+            st.markdown("#### ⚙️ Model Flags")
+            st.session_state["recency_bias"]        = st.toggle("Recency Bias",        value=st.session_state.get("recency_bias", True),       key="tog_recency")
+            st.session_state["outlier_suppression"] = st.toggle("Outlier Suppression", value=st.session_state.get("outlier_suppression", True), key="tog_outlier")
+            st.session_state["covid_exclusion"]     = st.toggle("COVID Exclusion",     value=st.session_state.get("covid_exclusion", False),    key="tog_covid")
+
+        st.markdown("---")
+        st.caption("ForecastIQ v1.0 · Neural Files")
